@@ -23,6 +23,8 @@ export default function VoteAnalytics() {
   const [state, setState] = useState<"loading" | "error" | "ready">("loading");
   const [query, setQuery] = useState("");
   const [showRanking, setShowRanking] = useState(true);
+  // Off by default: reports carry the official totals unless the organisers ask for the split.
+  const [showIntegrity, setShowIntegrity] = useState(false);
   const [busy, setBusy] = useState<number | "general" | "category" | null>(null);
   const [category, setCategory] = useState<VoteCategory>("MISS");
   // "valid" ranks by votes minus suspect ones (throwaway emails, same-inbox duplicates). Official count stays "all".
@@ -52,7 +54,7 @@ export default function VoteAnalytics() {
     setBusy(c.id);
     try {
       const { candidateReport } = await import("@/lib/voteReports");
-      await candidateReport(c, data, { showRanking });
+      await candidateReport(c, data, { showRanking, showIntegrity });
     } catch {
       toast.error("Impossible de générer le rapport. Réessayez.");
     } finally {
@@ -65,7 +67,7 @@ export default function VoteAnalytics() {
     setBusy(only ? "category" : "general");
     try {
       const { generalReport } = await import("@/lib/voteReports");
-      await generalReport(data, only);
+      await generalReport(data, only, { showIntegrity });
     } catch {
       toast.error("Impossible de générer le rapport. Réessayez.");
     } finally {
@@ -97,6 +99,23 @@ export default function VoteAnalytics() {
           </Button>
         </div>
       </div>
+
+      <fieldset className="rounded-2xl border border-border/60 bg-card px-5 py-4">
+        <legend className="px-1 text-sm font-bold text-foreground flex items-center gap-2"><FileText size={15} className="text-primary" /> Options des rapports PDF</legend>
+        <div className="flex flex-col lg:flex-row lg:items-start gap-3 lg:gap-8">
+          <label className="flex items-start gap-2.5 text-sm text-foreground cursor-pointer select-none">
+            <input type="checkbox" checked={showRanking} onChange={(e) => setShowRanking(e.target.checked)} className="mt-0.5 h-4 w-4 flex-shrink-0 accent-[hsl(var(--primary))]" />
+            <span>Rang et part des votes <span className="text-muted-foreground">(rapports individuels)</span></span>
+          </label>
+          <label className="flex items-start gap-2.5 text-sm text-foreground cursor-pointer select-none">
+            <input type="checkbox" checked={showIntegrity} onChange={(e) => setShowIntegrity(e.target.checked)} className="mt-0.5 h-4 w-4 flex-shrink-0 accent-[hsl(var(--primary))]" />
+            <span>
+              Votes suspects et votes valides <span className="text-muted-foreground">(tous les rapports)</span>
+              <span className="block text-xs text-muted-foreground mt-0.5">Décoché : le rapport n'affiche que le total officiel des votes.</span>
+            </span>
+          </label>
+        </div>
+      </fieldset>
 
       {state === "loading" && (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -208,10 +227,6 @@ export default function VoteAnalytics() {
                 )}
               </div>
               <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-                <label className="flex items-center gap-2 text-sm text-foreground cursor-pointer select-none">
-                  <input type="checkbox" checked={showRanking} onChange={(e) => setShowRanking(e.target.checked)} className="h-4 w-4 accent-[hsl(var(--primary))]" />
-                  Inclure le rang et la part des votes dans les rapports individuels
-                </label>
                 <div className="relative sm:w-64">
                   <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
                   <Input placeholder="Rechercher un(e) candidat(e)…" value={query} onChange={(e) => setQuery(e.target.value)} className="pl-9" />

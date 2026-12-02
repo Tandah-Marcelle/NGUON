@@ -14,6 +14,15 @@ const PAPER: RGB = [247, 241, 227];
 const INK: RGB = [26, 34, 48];
 const MUTED: RGB = [107, 114, 128];
 const RULE: RGB = [226, 221, 208];
+// Vote integrity (optional in reports): valid / to check / suspect.
+const OK_GREEN: RGB = [22, 128, 61];
+const CHECK_GREY: RGB = [148, 163, 184];
+const SUSPECT_AMBER: RGB = [217, 119, 6];
+
+export type ReportOptions = {
+  /** Add the valid / suspect split (throwaway emails, same-inbox duplicates). Off: the official totals only. */
+  showIntegrity?: boolean;
+};
 
 // The built-in PDF fonts only cover Latin-1: fold everything else to its
 // closest plain form so names and bios never print as garbage.
@@ -258,9 +267,53 @@ function save(doc: jsPDF, name: string) {
   doc.save(`${name}.pdf`);
 }
 
+/**
+ * Stacked bar (valid / to check / suspect) with its legend and a one-line
+ * definition. Returns the y below it.
+ */
+function integrityBlock(doc: jsPDF, total: number, suspect: number, toCheck: number, y: number): number {
+  const w = W - 2 * M, h = 6;
+  const clean = Math.max(0, total - suspect - toCheck);
+  fill(doc, RULE);
+  doc.roundedRect(M, y, w, h, 2, 2, "F");
+  let x = M;
+  for (const [n, color] of [[clean, OK_GREEN], [toCheck, CHECK_GREY], [suspect, SUSPECT_AMBER]] as [number, RGB][]) {
+    if (!total || !n) continue;
+    const sw = Math.max(1, (n / total) * w);
+    fill(doc, color);
+    doc.rect(x, y, Math.min(sw, M + w - x), h, "F");
+    x += sw;
+  }
+  const share = (n: number) => (total ? pct((n * 100) / total) : "-");
+  const items: [RGB, string][] = [
+    [OK_GREEN, `Valides : ${nf(total - suspect)} (${share(total - suspect)})`],
+    [CHECK_GREY, `dont à vérifier : ${nf(toCheck)}`],
+    [SUSPECT_AMBER, `Suspects : ${nf(suspect)} (${share(suspect)})`],
+  ];
+  doc.setFontSize(9.5);
+  let lx = M;
+  items.forEach(([color, text], i) => {
+    fill(doc, color);
+    doc.roundedRect(lx, y + h + 4.2, 3, 3, 0.8, 0.8, "F");
+    doc.setFont("helvetica", i === 1 ? "normal" : "bold");
+    ink(doc, INK);
+    const t = pdfText(text);
+    doc.text(t, lx + 4.5, y + h + 6.8);
+    lx += 4.5 + doc.getTextWidth(t) + 9;
+  });
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(7.8);
+  ink(doc, MUTED);
+  doc.text(
+    pdfText("Suspects : emails jetables (temporaires) et même boîte email réutilisée. À vérifier : adresses d'école ou d'entreprise, comptées comme valides. Aucun vote n'a été supprimé."),
+    M, y + h + 12.5, { maxWidth: w },
+  );
+  return y + h + 12.5 + 10;
+}
+
 // ── Individual candidate report ───────────────────────────────────────────────
 
-export async function candidateReport(c: VoteCandidateStats, overview: VoteStatsOverview, opts: { showRanking: boolean }) {
+export async function candidateReport(c: VoteCandidateStats, overview: VoteStatsOverview, opts: { showRanking: boolean } & ReportOptions) {
   const doc = new jsPDF({ unit: "mm", format: "a4" });
   const name = displayName(c.name);
   const cat = overview.categories?.find((k) => k.category === c.category);
@@ -317,6 +370,11 @@ export async function candidateReport(c: VoteCandidateStats, overview: VoteStats
   sectionTitle(doc, "Évolution des votes par jour", M, y);
   barChart(doc, c.daily, M, y + 6, W - 2 * M, 40);
   y += 6 + 40 + 11;
+
+  if (opts.showIntegrity) {
+    sectionTitle(doc, "Votes valides et suspects", M, y);
+    y = integrityBlock(doc, c.votes, c.suspectVotes ?? 0, c.toCheckVotes ?? 0, y + 6);
+  }
 
   // Details
   sectionTitle(doc, "Détails", M, y);
@@ -412,13 +470,21 @@ function podium(doc: jsPDF, list: VoteCandidateStats[], imgs: Map<number, string
 
 const ROW_H = 17;
 
-function rankingRows(doc: jsPDF, rows: VoteCandidateStats[], thumbs: Map<number, string>, top: number, maxVotes: number) {
+function rankingRows(doc: jsPDF, rows: VoteCandidateStats[], thumbs: Map<number, string>, top: number, maxVotes: number, integrity = false) {
+  // With integrity, the name and bar narrow to make room for two columns.
+  const nameW = integrity ? 56 : 78;
+  const bx = integrity ? M + 90 : M + 112, bwMax = integrity ? 24 : 34;
+  const suspectX = M + 150, validX = M + 164;
   doc.setFont("helvetica", "bold");
   doc.setFontSize(8);
   ink(doc, MUTED);
   doc.text("Rang", M + 1, top - 1);
   doc.text("Candidat(e)", M + 30, top - 1);
-  doc.text("Part des votes", M + 112, top - 1);
+  doc.text("Part des votes", bx, top - 1);
+  if (integrity) {
+    doc.text("Suspects", suspectX, top - 1, { align: "right" });
+    doc.text("Valides", validX, top - 1, { align: "right" });
+  }
   doc.text("Votes", W - M, top - 1, { align: "right" });
   rows.forEach((c, i) => {
     const ry = top + 2 + i * ROW_H;
@@ -434,9 +500,8 @@ function rankingRows(doc: jsPDF, rows: VoteCandidateStats[], thumbs: Map<number,
     if (th) doc.addImage(th, "JPEG", M + 12, ry + 0.5, 12, 15);
     doc.setFontSize(9.5);
     ink(doc, INK);
-    const nm = doc.splitTextToSize(pdfText(displayName(c.name)), 78).slice(0, 2);
+    const nm = doc.splitTextToSize(pdfText(displayName(c.name)), nameW).slice(0, 2);
     doc.text(nm, M + 30, ry + (nm.length > 1 ? 6.5 : 9));
-    const bx = M + 112, bwMax = 34;
     fill(doc, RULE);
     doc.roundedRect(bx, ry + 6.2, bwMax, 3, 1.5, 1.5, "F");
     fill(doc, c.rank <= 3 ? GOLD : NAVY);
@@ -446,6 +511,15 @@ function rankingRows(doc: jsPDF, rows: VoteCandidateStats[], thumbs: Map<number,
     doc.setFontSize(8.5);
     ink(doc, MUTED);
     doc.text(pct(c.share), bx + bwMax + 3, ry + 8.6);
+    if (integrity) {
+      const suspect = c.suspectVotes ?? 0;
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(9.5);
+      ink(doc, suspect ? SUSPECT_AMBER : MUTED);
+      doc.text(nf(suspect), suspectX, ry + 9, { align: "right" });
+      ink(doc, OK_GREEN);
+      doc.text(nf(c.votes - suspect), validX, ry + 9, { align: "right" });
+    }
     doc.setFont("helvetica", "bold");
     doc.setFontSize(11);
     ink(doc, INK);
@@ -454,7 +528,7 @@ function rankingRows(doc: jsPDF, rows: VoteCandidateStats[], thumbs: Map<number,
 }
 
 /** General report: summary with a podium per category, then each category's chart and full ranking. */
-export async function generalReport(overview: VoteStatsOverview, only?: VoteCategory) {
+export async function generalReport(overview: VoteStatsOverview, only?: VoteCategory, opts: ReportOptions = {}) {
   const doc = new jsPDF({ unit: "mm", format: "a4" });
   const cats = (overview.categories ?? []).filter((k) => !only || k.category === only);
   const everyone = cats.flatMap((k) => k.ranking);
@@ -489,6 +563,26 @@ export async function generalReport(overview: VoteStatsOverview, only?: VoteCate
     pdfText(`Période : du ${when(overview.firstVoteAt)} au ${when(overview.lastVoteAt)} · ${nf(overview.codesRequested)} codes demandés · ${nf(overview.devices)} appareils distincts`),
     M, y + 33,
   );
+  if (opts.showIntegrity) {
+    const sum = (f: (c: VoteCandidateStats) => number) => everyone.reduce((n, c) => n + f(c), 0);
+    const total = sum((c) => c.votes), suspect = sum((c) => c.suspectVotes ?? 0), toCheck = sum((c) => c.toCheckVotes ?? 0);
+    // Pieces drawn one after another; pdfText trims, so the gaps are added here.
+    const pieces: [string, "bold" | "normal", RGB][] = [
+      [`Votes suspects : ${nf(suspect)}`, "bold", SUSPECT_AMBER],
+      ["(emails jetables et même boîte réutilisée)  ·", "normal", MUTED],
+      [`Votes valides : ${nf(total - suspect)}`, "bold", OK_GREEN],
+      [`(dont ${nf(toCheck)} à vérifier)  ·  aucun vote supprimé`, "normal", MUTED],
+    ];
+    let x = M;
+    for (const [text, weight, color] of pieces) {
+      doc.setFont("helvetica", weight);
+      ink(doc, color);
+      const t = pdfText(text);
+      doc.text(t, x, y + 39);
+      x += doc.getTextWidth(t) + 1.6;
+    }
+    y += 3;
+  }
 
   // One podium per category
   y += 44;
@@ -524,7 +618,7 @@ export async function generalReport(overview: VoteStatsOverview, only?: VoteCate
         sectionTitle(doc, `Classement ${k.label} (suite)`, M, 60);
       }
       const n = Math.floor((bottom - top) / ROW_H);
-      rankingRows(doc, rest.slice(0, n), thumbs, top, maxVotes);
+      rankingRows(doc, rest.slice(0, n), thumbs, top, maxVotes, !!opts.showIntegrity);
       rest = rest.slice(n);
       footer(doc, overview.generatedAt, page, pages);
       first = false;
