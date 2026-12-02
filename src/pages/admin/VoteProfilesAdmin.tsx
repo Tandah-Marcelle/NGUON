@@ -3,7 +3,7 @@ import { cleanText, displayName } from "@/lib/voteText";
 import {
   Plus, Search, Pencil, Trash2, X, ImagePlus,
   CheckCircle2, Circle, Loader2, Eye, EyeOff, Users, Star,
-  AlertCircle, RotateCcw, BarChart3, ExternalLink,
+  AlertCircle, RotateCcw, BarChart3, ExternalLink, ShieldAlert, ShieldCheck,
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
@@ -27,7 +27,11 @@ type VoteProfile = {
   category?: VoteCategory;
 };
 
-type Voter = { email: string; verifiedAt: string };
+type Voter = { email: string; verifiedAt: string; flag: string | null; flagLabel: string | null; suspect: boolean };
+
+/** From the vote stats: suspect = throwaway emails + same-inbox duplicates; toCheck = rare domains (not subtracted). */
+type Integrity = { valid: number; suspect: number; toCheck: number };
+type VoterFilter = "ALL" | "SUSPECT" | "VALID";
 
 // id is assigned by the backend on create — 0 is just a form placeholder, never sent.
 const EMPTY: VoteProfile = { id: 0, name: "", description: "", photoUrl: "", published: true, voteCount: 0, category: "MISS" };
@@ -48,9 +52,15 @@ const VisibilityBadge = ({ published }: { published: boolean }) => (
   </span>
 );
 
+const SuspectChip = ({ n }: { n: number }) => (
+  <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+    <ShieldAlert size={12} /> {n} suspect{n > 1 ? "s" : ""}
+  </span>
+);
+
 const ProfileCard = ({
-  profile, onOpen, onEdit, onDelete, onToggleVisibility,
-}: { profile: VoteProfile; onOpen: () => void; onEdit: () => void; onDelete: () => void; onToggleVisibility: () => void }) => (
+  profile, integrity, onOpen, onEdit, onDelete, onToggleVisibility,
+}: { profile: VoteProfile; integrity?: Integrity; onOpen: () => void; onEdit: () => void; onDelete: () => void; onToggleVisibility: () => void }) => (
   <article className={`flex flex-col bg-card border border-border/60 rounded-2xl overflow-hidden transition-shadow hover:shadow-lg ${profile.published ? "" : "opacity-75"}`}>
     <button type="button" onClick={onOpen} className="flex gap-4 p-4 text-left">
       <div className="w-24 sm:w-28 aspect-[4/5] flex-shrink-0 overflow-hidden rounded-xl bg-muted">
@@ -71,6 +81,12 @@ const ProfileCard = ({
           <span className="font-display text-2xl font-black text-primary tabular-nums">{profile.voteCount}</span>
           <span className="text-xs font-semibold text-muted-foreground">vote{profile.voteCount > 1 ? "s" : ""}</span>
         </p>
+        {integrity && integrity.suspect > 0 && (
+          <p className="mt-1 flex flex-wrap items-center gap-1.5 text-xs font-semibold text-muted-foreground">
+            <span className="tabular-nums">{integrity.valid} valide{integrity.valid > 1 ? "s" : ""}</span>
+            <SuspectChip n={integrity.suspect} />
+          </p>
+        )}
       </div>
     </button>
     <div className="mt-auto flex flex-wrap gap-2 border-t border-border/60 bg-muted/30 px-4 py-3">
@@ -114,6 +130,8 @@ export default function VoteProfilesAdmin() {
   // Small, unpaginated fetch used only for the aggregate stat tiles below —
   // the main list itself stays paginated for the (potentially large) full set.
   const [allProfiles, setAllProfiles] = useState<VoteProfile[]>([]);
+  const [integrity, setIntegrity] = useState<Record<number, Integrity>>({});
+  const [voterFilter, setVoterFilter] = useState<VoterFilter>("ALL");
 
   const loadProfiles = () => {
     setLoading(true);
@@ -126,6 +144,9 @@ export default function VoteProfilesAdmin() {
 
   const loadStats = () => {
     api.getVoteProfilesAdmin().then(setAllProfiles).catch(() => {});
+    api.getVoteStats()
+      .then((o) => setIntegrity(Object.fromEntries(o.ranking.map((c) => [c.id, { valid: c.validVotes, suspect: c.suspectVotes, toCheck: c.toCheckVotes }]))))
+      .catch(() => {});
   };
 
   useEffect(() => { loadStats(); }, []);
@@ -153,6 +174,7 @@ export default function VoteProfilesAdmin() {
 
   const openVoters = (p: VoteProfile) => {
     setVotersTarget(p);
+    setVoterFilter("ALL");
     setVotersLoading(true);
     api.getVoteProfileVoters(p.id)
       .then(setVoters)
@@ -269,6 +291,7 @@ export default function VoteProfilesAdmin() {
       <div className="grid sm:grid-cols-2 gap-4">
         {(["MISS", "MISTER"] as VoteCategory[]).map((c) => {
           const list = allProfiles.filter((p) => catOf(p) === c);
+          const suspects = list.reduce((n, p) => n + (integrity[p.id]?.suspect ?? 0), 0);
           return (
             <div key={c} className="rounded-2xl border border-border/60 bg-card p-5">
               <div className="flex items-center justify-between">
@@ -287,6 +310,11 @@ export default function VoteProfilesAdmin() {
                   </div>
                 ))}
               </dl>
+              {suspects > 0 && (
+                <p className="mt-3 flex flex-wrap items-center gap-2 text-xs font-semibold text-muted-foreground">
+                  <SuspectChip n={suspects} /> email jetable ou même boîte email réutilisée — comptés dans les votes, non supprimés
+                </p>
+              )}
             </div>
           );
         })}
@@ -333,7 +361,7 @@ export default function VoteProfilesAdmin() {
         <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-4">
           {profiles.map(p => (
             <ProfileCard
-              key={p.id} profile={p}
+              key={p.id} profile={p} integrity={integrity[p.id]}
               onOpen={() => openVoters(p)}
               onEdit={() => openEdit(p)}
               onDelete={() => openDelete(p)}
@@ -521,6 +549,23 @@ export default function VoteProfilesAdmin() {
                     <span className="font-display text-4xl font-black text-primary tabular-nums">{votersTarget.voteCount}</span>
                     <span className="text-sm font-semibold text-muted-foreground">vote{votersTarget.voteCount > 1 ? "s" : ""} confirmé{votersTarget.voteCount > 1 ? "s" : ""}</span>
                   </p>
+                  {integrity[votersTarget.id] && (() => {
+                    const it = integrity[votersTarget.id];
+                    return (
+                      <dl className="mt-3 grid grid-cols-3 gap-2">
+                        {[
+                          { label: "Valides", value: it.valid, cls: "text-green-700 dark:text-green-400" },
+                          { label: "Suspects", value: it.suspect, cls: it.suspect ? "text-amber-700 dark:text-amber-400" : "text-foreground" },
+                          { label: "À vérifier", value: it.toCheck, cls: "text-foreground" },
+                        ].map((s) => (
+                          <div key={s.label} className="rounded-xl border border-border/60 bg-muted/30 px-3 py-2 flex flex-col-reverse">
+                            <dt className="text-[11px] font-semibold text-muted-foreground">{s.label}</dt>
+                            <dd className={`font-display text-xl font-black tabular-nums ${s.cls}`}>{s.value}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                    );
+                  })()}
                   {votersTarget.description && (
                     <p className="mt-4 text-sm leading-relaxed text-foreground/80 whitespace-pre-line max-h-48 overflow-y-auto pr-1">
                       {cleanText(votersTarget.description)}
@@ -542,25 +587,61 @@ export default function VoteProfilesAdmin() {
               </div>
 
               <div className="border-t border-border px-6 py-5">
-                <h4 className="font-bold text-foreground flex items-center gap-2">
-                  <Users size={16} className="text-primary" /> Votes confirmés
-                  {!votersLoading && <span className="text-sm font-semibold text-muted-foreground">({voters.length})</span>}
-                </h4>
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                  <h4 className="font-bold text-foreground flex items-center gap-2">
+                    <Users size={16} className="text-primary" /> Votes confirmés
+                    {!votersLoading && <span className="text-sm font-semibold text-muted-foreground">({voters.length})</span>}
+                  </h4>
+                  {!votersLoading && voters.length > 0 && (
+                    <div role="tablist" aria-label="Filtrer les votes" className="grid grid-cols-3 gap-1 rounded-xl bg-muted p-1">
+                      {([
+                        ["ALL", "Tous", voters.length],
+                        ["SUSPECT", "Suspects", voters.filter((v) => v.suspect).length],
+                        ["VALID", "Valides", voters.filter((v) => !v.suspect).length],
+                      ] as [VoterFilter, string, number][]).map(([value, label, n]) => (
+                        <button key={value} role="tab" aria-selected={voterFilter === value} onClick={() => setVoterFilter(value)}
+                          className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${voterFilter === value ? "bg-card text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}>
+                          {label} <span className="font-semibold text-muted-foreground tabular-nums">{n}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
                 {votersLoading ? (
                   <div className="flex items-center justify-center py-8 text-muted-foreground"><Loader2 size={20} className="animate-spin" /></div>
                 ) : voters.length === 0 ? (
                   <p className="text-sm text-muted-foreground py-6">Aucun vote confirmé pour l'instant.</p>
                 ) : (
-                  <ul className="mt-3 max-h-72 overflow-y-auto divide-y divide-border/60 rounded-xl border border-border/60">
-                    {voters.map(v => (
-                      <li key={v.email} className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 px-4 py-2.5">
-                        <span className="text-sm font-medium text-foreground break-all">{v.email}</span>
-                        <span className="text-xs text-muted-foreground tabular-nums flex-shrink-0">
-                          {new Date(v.verifiedAt).toLocaleString("fr-FR", { dateStyle: "medium", timeStyle: "short" })}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
+                  <>
+                    <ul className="mt-3 max-h-80 overflow-y-auto divide-y divide-border/60 rounded-xl border border-border/60">
+                      {voters
+                        .filter((v) => voterFilter === "ALL" || (voterFilter === "SUSPECT" ? v.suspect : !v.suspect))
+                        .map(v => (
+                          <li key={v.email} className={`flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 px-4 py-2.5 ${v.suspect ? "bg-amber-50 dark:bg-amber-950/30" : ""}`}>
+                            <span className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-1">
+                              <span className="text-sm font-medium text-foreground break-all">{v.email}</span>
+                              {v.flagLabel && (
+                                <span className={`inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full ${v.suspect ? "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300" : "bg-muted text-muted-foreground"}`}>
+                                  <ShieldAlert size={11} /> {v.flagLabel}
+                                </span>
+                              )}
+                            </span>
+                            <span className="text-xs text-muted-foreground tabular-nums flex-shrink-0">
+                              {new Date(v.verifiedAt).toLocaleString("fr-FR", { dateStyle: "medium", timeStyle: "short" })}
+                            </span>
+                          </li>
+                        ))}
+                    </ul>
+                    <p className="mt-3 flex items-start gap-2 text-xs text-muted-foreground leading-relaxed">
+                      <ShieldCheck size={14} className="flex-shrink-0 mt-0.5 text-primary" />
+                      <span>
+                        <strong>Email jetable</strong> : service d'email temporaire utilisé pour voter en série.{" "}
+                        <strong>Doublon</strong> : même boîte email réutilisée avec des variantes (points, « +1 »…).{" "}
+                        <strong>Autre domaine</strong> : adresse d'école ou d'entreprise, probablement réelle, à vérifier.
+                        Aucun vote n'est supprimé ; ils restent comptés jusqu'à décision des organisateurs.
+                      </span>
+                    </p>
+                  </>
                 )}
               </div>
             </>

@@ -845,7 +845,7 @@ export const api = {
     return this.get('/vote-profiles/admin/stats');
   },
 
-  async getVoteProfileVoters(id: number): Promise<{ email: string; verifiedAt: string }[]> {
+  async getVoteProfileVoters(id: number): Promise<{ email: string; verifiedAt: string; flag: string | null; flagLabel: string | null; suspect: boolean }[]> {
     return this.get(`/vote-profiles/${id}/voters`);
   },
 
@@ -889,11 +889,14 @@ export type VoteCandidateStats = {
   id: number; name: string; description?: string | null; photoUrl: string; photoPresignedUrl?: string | null;
   published: boolean; category: VoteCategory; votes: number; rank: number; share: number;
   firstVoteAt: string | null; lastVoteAt: string | null; votesLast24h: number; daily: VoteDayCount[];
+  /** suspect = throwaway emails + same-inbox duplicates; validVotes = votes - suspect; validRank ranks validVotes in the category. */
+  suspectVotes: number; toCheckVotes: number; validVotes: number; validRank: number;
 };
 export type VoteStatsOverview = {
   generatedAt: string; timezone: string; totalVotes: number; codesRequested: number; pendingCodes: number;
   devices: number; candidates: number; firstVoteAt: string | null; lastVoteAt: string | null;
   daily: VoteDayCount[]; ranking: VoteCandidateStats[]; categories: VoteCategoryStats[];
+  suspectVotes: number; toCheckVotes: number;
 };
 export type VoteCategory = "MISS" | "MISTER";
 export type VoteCategoryStats = {

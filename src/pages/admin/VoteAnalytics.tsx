@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { BarChart3, Download, ExternalLink, FileText, Loader2, RefreshCw, Search, Trophy } from "lucide-react";
+import { BarChart3, Download, ExternalLink, FileText, Loader2, RefreshCw, Search, ShieldAlert, Trophy } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -25,6 +25,8 @@ export default function VoteAnalytics() {
   const [showRanking, setShowRanking] = useState(true);
   const [busy, setBusy] = useState<number | "general" | "category" | null>(null);
   const [category, setCategory] = useState<VoteCategory>("MISS");
+  // "valid" ranks by votes minus suspect ones (throwaway emails, same-inbox duplicates). Official count stays "all".
+  const [basis, setBasis] = useState<"all" | "valid">("all");
 
   const load = () => {
     setState((s) => (s === "ready" ? s : "loading"));
@@ -36,10 +38,13 @@ export default function VoteAnalytics() {
 
   const current = data?.categories?.find((k) => k.category === category);
   const rows = useMemo(() => {
-    const list = current?.ranking ?? [];
+    const base = current?.ranking ?? [];
+    const list = basis === "valid" ? [...base].sort((a, b) => a.validRank - b.validRank || b.validVotes - a.validVotes) : base;
     const q = query.trim().toLowerCase();
     return q ? list.filter((c) => displayName(c.name).toLowerCase().includes(q)) : list;
-  }, [current, query]);
+  }, [current, query, basis]);
+  const rankOf = (c: VoteCandidateStats) => (basis === "valid" ? c.validRank : c.rank);
+  const votesOf = (c: VoteCandidateStats) => (basis === "valid" ? c.validVotes : c.votes);
 
   // jsPDF is only needed when a report is printed, so it loads on demand.
   const printCandidate = async (c: VoteCandidateStats) => {
@@ -68,7 +73,8 @@ export default function VoteAnalytics() {
     }
   };
 
-  const maxVotes = Math.max(1, ...(current?.ranking.map((c) => c.votes) ?? [1]));
+  const maxVotes = Math.max(1, ...(current?.ranking.map(votesOf) ?? [1]));
+  const catSuspects = current?.ranking.reduce((n, c) => n + (c.suspectVotes ?? 0), 0) ?? 0;
   const rate = data && data.codesRequested ? (data.totalVotes * 100) / data.codesRequested : 0;
   const daily = current?.daily ?? [];
   const bestDay = daily.length ? daily.reduce((a, d) => (d.votes > a.votes ? d : a)) : null;
@@ -184,7 +190,23 @@ export default function VoteAnalytics() {
 
           <div className="rounded-2xl border border-border/60 bg-card">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 p-5 md:p-6 border-b border-border/60">
-              <h2 className="font-bold text-foreground flex items-center gap-2"><Trophy size={18} className="text-primary" /> Classement {current?.label}</h2>
+              <div className="space-y-2">
+                <h2 className="font-bold text-foreground flex items-center gap-2"><Trophy size={18} className="text-primary" /> Classement {current?.label}</h2>
+                <div role="tablist" aria-label="Base du classement" className="inline-grid grid-cols-2 gap-1 rounded-xl bg-muted p-1">
+                  {([["all", "Tous les votes"], ["valid", "Votes valides"]] as const).map(([value, label]) => (
+                    <button key={value} role="tab" aria-selected={basis === value} onClick={() => setBasis(value)}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${basis === value ? "bg-card text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {catSuspects > 0 && (
+                  <p className="text-xs text-muted-foreground max-w-md">
+                    {fr(catSuspects)} votes {current?.label} suspects (email jetable ou même boîte réutilisée).
+                    « Votes valides » les retire du calcul ; rien n'est supprimé.
+                  </p>
+                )}
+              </div>
               <div className="flex flex-col sm:flex-row sm:items-center gap-3">
                 <label className="flex items-center gap-2 text-sm text-foreground cursor-pointer select-none">
                   <input type="checkbox" checked={showRanking} onChange={(e) => setShowRanking(e.target.checked)} className="h-4 w-4 accent-[hsl(var(--primary))]" />
@@ -205,7 +227,7 @@ export default function VoteAnalytics() {
               <ul className="divide-y divide-border/60">
                 {rows.map((c) => (
                   <li key={c.id} className="flex flex-wrap items-center gap-x-4 gap-y-3 px-5 md:px-6 py-4">
-                    <span className={`w-8 text-center font-display text-xl font-black tabular-nums ${c.rank <= 3 ? "text-primary" : "text-muted-foreground"}`}>{c.rank}</span>
+                    <span className={`w-8 text-center font-display text-xl font-black tabular-nums ${rankOf(c) <= 3 ? "text-primary" : "text-muted-foreground"}`}>{rankOf(c)}</span>
                     <div className="h-14 w-11 flex-shrink-0 overflow-hidden rounded-lg bg-muted">
                       <img
                         src={c.photoPresignedUrl ?? `${import.meta.env.VITE_API_BASE_URL}/files/view/${c.photoUrl}`}
@@ -216,15 +238,22 @@ export default function VoteAnalytics() {
                       <p className="font-bold text-foreground truncate">{displayName(c.name)}</p>
                       <div className="mt-1.5 flex items-center gap-3">
                         <div className="h-2 flex-1 max-w-56 rounded-full bg-muted overflow-hidden">
-                          <div className={`h-full rounded-full ${c.rank <= 3 ? "bg-secondary" : "bg-navy"}`} style={{ width: `${(c.votes / maxVotes) * 100}%` }} />
+                          <div className={`h-full rounded-full ${rankOf(c) <= 3 ? "bg-secondary" : "bg-navy"}`} style={{ width: `${(votesOf(c) / maxVotes) * 100}%` }} />
                         </div>
-                        <span className="text-xs text-muted-foreground tabular-nums">{pct(c.share)}</span>
+                        {basis === "all" && <span className="text-xs text-muted-foreground tabular-nums">{pct(c.share)}</span>}
                       </div>
+                      {c.suspectVotes > 0 && (
+                        <span className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                          <ShieldAlert size={12} /> {fr(c.suspectVotes)} suspect{c.suspectVotes > 1 ? "s" : ""} sur {fr(c.votes)}
+                        </span>
+                      )}
                       {!c.published && <span className="mt-1 inline-block text-[11px] font-semibold text-muted-foreground">Profil masqué</span>}
                     </div>
                     <div className="text-right">
-                      <p className="font-display text-2xl font-black text-foreground tabular-nums">{fr(c.votes)}</p>
-                      <p className="text-xs text-muted-foreground tabular-nums">+{fr(c.votesLast24h)} en 24 h</p>
+                      <p className="font-display text-2xl font-black text-foreground tabular-nums">{fr(votesOf(c))}</p>
+                      <p className="text-xs text-muted-foreground tabular-nums">
+                        {basis === "valid" ? `valides sur ${fr(c.votes)}` : `+${fr(c.votesLast24h)} en 24 h`}
+                      </p>
                     </div>
                     <div className="flex gap-2 w-full sm:w-auto">
                       <Button variant="outline" size="sm" asChild className="gap-1.5">
